@@ -24,16 +24,19 @@ def check_tcp_endpoint(endpoint: str, timeout: float = 2.0) -> dict:
         return {"status": "failed", "endpoint": f"{host}:{port}", "error": str(exc)}
 
 
+@router.get("/")
 @router.get("")
 def health() -> dict:
     return {"status": "ok", "service": settings.service_name}
 
 
+@router.get("/live/")
 @router.get("/live")
 def live() -> dict:
     return {"status": "ok", "service": settings.service_name, "checks": {"app": {"status": "ok"}}}
 
 
+@router.get("/ready/")
 @router.get("/ready")
 def ready() -> JSONResponse:
     checks = {
