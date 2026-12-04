@@ -3,6 +3,7 @@ from uuid import uuid4
 import unittest
 
 from jose import jwt
+from pydantic import ValidationError
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -161,6 +162,20 @@ class AccessTestCase(unittest.TestCase):
     def verify(self, claims: dict) -> dict:
         with self.Session() as db:
             return auth.verify_token(claims, db)
+
+    def test_login_payloads_reject_extra_fields_and_empty_credentials(self):
+        with self.assertRaises(ValidationError):
+            auth.UserLogin(username="operator.1042", password="secret-pass", unexpected="x")
+        with self.assertRaises(ValidationError):
+            auth.UserLogin(username="", password="secret-pass")
+        with self.assertRaises(ValidationError):
+            auth.UserLogin(username="operator.1042", password="")
+        with self.assertRaises(ValidationError):
+            auth.ServiceLogin(client_id="OMS2", client_secret="secret", unexpected="x")
+        with self.assertRaises(ValidationError):
+            auth.ServiceLogin(client_id="", client_secret="secret")
+        with self.assertRaises(ValidationError):
+            auth.ServiceLogin(client_id="OMS2", client_secret="")
 
     def test_seed_creates_admin_period_position_and_linked_administrator_role(self):
         settings.admin_initial_password = "admin-test-password"

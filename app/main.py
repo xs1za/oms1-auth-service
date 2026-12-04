@@ -68,13 +68,17 @@ password_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 
 class UserLogin(BaseModel):
-    username: str
-    password: str
+    model_config = ConfigDict(extra="forbid")
+
+    username: str = Field(min_length=1)
+    password: str = Field(min_length=1)
 
 
 class ServiceLogin(BaseModel):
-    client_id: str
-    client_secret: str
+    model_config = ConfigDict(extra="forbid")
+
+    client_id: str = Field(min_length=1)
+    client_secret: str = Field(min_length=1)
 
 
 class TokenResponse(BaseModel):
