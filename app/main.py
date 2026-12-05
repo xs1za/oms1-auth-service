@@ -10,12 +10,13 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from jose import JWTError, jwt
+from jose import JWTError
 from passlib.context import CryptContext
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app import token_keys
 from app.access import (
     EXTERNAL_ROLE,
     ROLE_CODES,
@@ -157,11 +158,27 @@ def start_access_consumer() -> None:
         Thread(target=run_access_consumer, daemon=True).start()
 
 
-def create_token(subject: str, subject_type: str, scopes: list[str], extra: dict | None = None) -> TokenResponse:
-    expires_at = datetime.now(timezone.utc) + timedelta(minutes=settings.access_token_expire_minutes)
-    payload = {"sub": subject, "typ": subject_type, "scopes": scopes, "exp": expires_at}
+def create_token(
+    subject: str,
+    subject_type: str,
+    scopes: list[str],
+    extra: dict | None = None,
+    audience: str | None = None,
+) -> TokenResponse:
+    issued_at = datetime.now(timezone.utc)
+    expires_at = issued_at + timedelta(minutes=settings.access_token_expire_minutes)
+    payload = {
+        "iss": settings.jwt_issuer,
+        "aud": audience or (settings.jwt_user_audience if subject_type == "user" else subject),
+        "sub": subject,
+        "typ": subject_type,
+        "scopes": scopes,
+        "iat": int(issued_at.timestamp()),
+        "exp": int(expires_at.timestamp()),
+        "jti": str(uuid4()),
+    }
     payload.update(extra or {})
-    token = jwt.encode(payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
+    token = token_keys.encode_access_token(payload)
     return TokenResponse(access_token=token, expires_at=expires_at)
 
 
@@ -183,7 +200,7 @@ def decode_token(credentials: HTTPAuthorizationCredentials | None = Depends(secu
     if credentials is None:
         raise api_error(status.HTTP_401_UNAUTHORIZED, "invalid_token", "A bearer token is required")
     try:
-        return jwt.decode(credentials.credentials, settings.jwt_secret_key, algorithms=[settings.jwt_algorithm])
+        return token_keys.decode_access_token(credentials.credentials)
     except JWTError as exc:
         raise api_error(status.HTTP_401_UNAUTHORIZED, "invalid_token", "Invalid token") from exc
 
@@ -289,6 +306,11 @@ def service_login(payload: ServiceLogin, db: Session = Depends(get_db)) -> Token
     token = create_token(payload.client_id, "service", client.scopes)
     publish_event("auth.service_token_issued", {"client_id": payload.client_id, "at": utcnow()})
     return token
+
+
+@app.get("/.well-known/jwks.json", tags=["auth"])
+def jwks() -> dict:
+    return token_keys.jwks()
 
 
 @app.get("/auth/verify")

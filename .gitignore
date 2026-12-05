@@ -11,3 +11,6 @@ venv/
 .mypy_cache/
 *.log
 k8s/secret.yaml
+*.pem
+*.key
+secrets/

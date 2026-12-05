@@ -6,8 +6,17 @@ from fastapi.responses import JSONResponse
 
 from app.settings import settings
 from app.database import check_database
+from app.token_keys import active_signing_key
 
 router = APIRouter(prefix="/health", tags=["healthcheck"])
+
+
+def check_jwt_config() -> dict:
+    try:
+        active_signing_key()
+    except Exception as exc:
+        return {"status": "failed", "error": type(exc).__name__}
+    return {"status": "ok"}
 
 
 def check_tcp_endpoint(endpoint: str, timeout: float = 2.0) -> dict:
@@ -40,7 +49,7 @@ def live() -> dict:
 @router.get("/ready")
 def ready() -> JSONResponse:
     checks = {
-        "jwt_config": {"status": "ok" if settings.jwt_secret_key else "failed"},
+        "jwt_config": check_jwt_config(),
         "postgres": check_database(),
         "kafka": check_tcp_endpoint(settings.kafka_bootstrap_servers),
     }
