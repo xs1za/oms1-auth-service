@@ -1,14 +1,15 @@
+import unittest
 from datetime import timedelta
 from uuid import uuid4
-import unittest
 
-from jose import jwt
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from pydantic import ValidationError
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app import access_consumer
+from app import access_consumer, token_keys
 from app import main as auth
 from app import seed as auth_seed
 from app.access import utcnow
@@ -31,6 +32,17 @@ from app.settings import settings
 class AccessTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        settings.jwt_private_key = private_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        ).decode("ascii")
+        settings.jwt_private_key_path = None
+        settings.jwt_previous_public_keys = None
+        settings.jwt_key_id = "oms1-test-key"
+        settings.jwt_issuer = "urn:it-spectr:oms1"
+        settings.jwt_user_audience = "oms-api"
         cls.engine = create_engine(
             "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
         )
@@ -152,7 +164,7 @@ class AccessTestCase(unittest.TestCase):
         return admin_id, period_id, position_id
 
     def login_claims(self, token: str) -> dict:
-        return jwt.decode(token, settings.jwt_secret_key, algorithms=[settings.jwt_algorithm])
+        return token_keys.decode_access_token(token)
 
     def login(self, username: str) -> dict:
         with self.Session() as db:

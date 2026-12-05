@@ -6,5 +6,7 @@ metadata:
 data:
   SERVICE_NAME: OMS1
   ROOT_PATH: /oms1
+  JWT_ISSUER: urn:it-spectr:oms1
+  JWT_USER_AUDIENCE: oms-api
   KAFKA_BOOTSTRAP_SERVERS: kafka.oms.svc.cluster.local:9092
   ACCESS_TOKEN_EXPIRE_MINUTES: "60"

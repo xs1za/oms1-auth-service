@@ -1,0 +1,866 @@
+openapi: 3.1.0
+info:
+  title: OMS1 Auth and Identity API
+  version: 1.0.0
+  description: >-
+    OMS1-owned OpenAPI fragment. It describes the public Auth plane and the
+    operator Identity plane only. Internal endpoints used for service-token
+    issuance and token verification stay outside this fragment.
+  x-oms-owner: OMS1
+x-oms-owner: OMS1
+tags:
+  - name: auth
+    description: Public authentication operations.
+    x-oms-owner: OMS1
+  - name: identity
+    description: Operator Identity operations for accounts, roles, employment periods and memberships.
+    x-oms-owner: OMS1
+paths:
+  /v1/auth/token:
+    post:
+      operationId: oms1UserToken
+      summary: Issue a user access token
+      description: >-
+        Accepts a username or a verified phone number in E.164 format and a
+        password. Returns an RS256 access token with issuer, audience, user id,
+        roles, scopes and auth_version claims.
+      tags:
+        - auth
+      x-oms-owner: OMS1
+      x-oms-plane: public
+      x-oms-api-family: auth
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserLogin'
+            example:
+              username: operator.1042
+              password: test-password
+      responses:
+        '200':
+          description: Token issued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /v1/users/{userId}/role-assignments:
+    post:
+      operationId: oms1CreateRoleAssignment
+      summary: Assign an access role to a user
+      description: >-
+        Creates a role assignment. Operator roles require an operator
+        employment period and position assignment. The external_user role
+        requires an active external membership. The operation is limited to an
+        administrator and bumps the account auth_version.
+      tags:
+        - identity
+      x-oms-owner: OMS1
+      x-oms-plane: ops
+      x-oms-api-family: identity
+      x-required-roles:
+        - administrator
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoleAssignmentCreate'
+            example:
+              role_code: manager
+              operator_employment_period_id: 0f3b7a52-4f4a-4f6e-9d3e-2f1a6c8b7d10
+              operator_position_assignment_id: 9a6d1f42-7c2e-4b8a-8f51-3d9e0b7c1a22
+              valid_from: '2026-11-01T00:00:00Z'
+              reason: Назначение по приказу
+      responses:
+        '201':
+          description: Role assignment created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleAssignment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /v1/role-assignments/{assignmentId}/revoke:
+    post:
+      operationId: oms1RevokeRoleAssignment
+      summary: Revoke an access role assignment
+      description: >-
+        Revokes an active role assignment, keeps the history and bumps the
+        account auth_version. The last administrator assignment cannot be
+        revoked.
+      tags:
+        - identity
+      x-oms-owner: OMS1
+      x-oms-plane: ops
+      x-oms-api-family: identity
+      x-required-roles:
+        - administrator
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AssignmentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoleAssignmentRevoke'
+            example:
+              effective_at: '2026-10-28T13:00:00Z'
+              reason: Прекращение сотрудничества
+      responses:
+        '200':
+          description: Role assignment revoked
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleAssignmentRevoked'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /v1/users/{userId}/operator-employment-periods:
+    post:
+      operationId: oms1CreateOperatorEmploymentPeriod
+      summary: Create an operator employment period
+      description: >-
+        Creates an operator employment period with an active position
+        assignment. A user cannot have more than one active period.
+      tags:
+        - identity
+      x-oms-owner: OMS1
+      x-oms-plane: ops
+      x-oms-api-family: identity
+      x-required-roles:
+        - administrator
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperatorEmploymentPeriodCreate'
+            example:
+              starts_at: '2026-11-01T00:00:00Z'
+              position_code: operator_software
+              personnel_number: QA-OPS-001
+              reason: Приём на должность оператора ПО
+      responses:
+        '201':
+          description: Operator employment period created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperatorEmploymentPeriod'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /v1/operator-employment-periods/{periodId}/terminate:
+    post:
+      operationId: oms1TerminateOperatorEmploymentPeriod
+      summary: Terminate an operator employment period
+      description: >-
+        Terminates an operator employment period, revokes role assignments that
+        belong to the period and bumps the account auth_version. Repeating the
+        same termination is idempotent.
+      tags:
+        - identity
+      x-oms-owner: OMS1
+      x-oms-plane: ops
+      x-oms-api-family: identity
+      x-required-roles:
+        - administrator
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PeriodId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperatorEmploymentPeriodTerminate'
+            example:
+              effective_at: '2026-12-01T00:00:00Z'
+              reason: Увольнение
+      responses:
+        '200':
+          description: Operator employment period terminated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperatorEmploymentPeriodTerminated'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /v1/users/{userId}/external-memberships:
+    post:
+      operationId: oms1CreateExternalMembership
+      summary: Create an external organization membership
+      description: >-
+        Creates an external organization membership for a user. The
+        organization_id is supplied by OMS5 clients and is not validated
+        against OMS5 in this operation.
+      tags:
+        - identity
+      x-oms-owner: OMS1
+      x-oms-plane: ops
+      x-oms-api-family: identity
+      x-required-roles:
+        - administrator
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExternalMembershipCreate'
+            example:
+              organization_id: 3f6e2890-f24e-48e3-9034-c81f64716ebd
+              valid_from: '2026-11-01T00:00:00Z'
+      responses:
+        '201':
+          description: External membership created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalMembership'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /v1/external-memberships/{membershipId}/revoke:
+    post:
+      operationId: oms1RevokeExternalMembership
+      summary: Revoke an external organization membership
+      description: >-
+        Revokes an external membership, revokes the external_user role that
+        belongs to it and bumps the account auth_version. Other roles are not
+        affected.
+      tags:
+        - identity
+      x-oms-owner: OMS1
+      x-oms-plane: ops
+      x-oms-api-family: identity
+      x-required-roles:
+        - administrator
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/MembershipId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExternalMembershipRevoke'
+            example:
+              effective_at: '2026-12-01T00:00:00Z'
+              reason: Сотрудничество завершено
+      responses:
+        '200':
+          description: External membership revoked
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalMembershipRevoked'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /v1/users/{userId}/performer-link:
+    put:
+      operationId: oms1SetPerformerLink
+      summary: Link a user account to an OMS2 performer
+      description: >-
+        Sets or clears the person_id link of a user account and bumps the
+        account auth_version. A person_id can be linked to only one active
+        account.
+      tags:
+        - identity
+      x-oms-owner: OMS1
+      x-oms-plane: ops
+      x-oms-api-family: identity
+      x-required-roles:
+        - administrator
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PerformerLinkUpdate'
+            example:
+              person_id: '1042'
+      responses:
+        '200':
+          description: Performer link updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PerformerLink'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    UserId:
+      name: userId
+      in: path
+      required: true
+      description: OMS1 account UUID.
+      schema:
+        type: string
+        format: uuid
+        pattern: '^[0-9a-fA-F-]{36}$'
+    AssignmentId:
+      name: assignmentId
+      in: path
+      required: true
+      description: Role assignment UUID.
+      schema:
+        type: string
+        format: uuid
+        pattern: '^[0-9a-fA-F-]{36}$'
+    PeriodId:
+      name: periodId
+      in: path
+      required: true
+      description: Operator employment period UUID.
+      schema:
+        type: string
+        format: uuid
+        pattern: '^[0-9a-fA-F-]{36}$'
+    MembershipId:
+      name: membershipId
+      in: path
+      required: true
+      description: External organization membership UUID.
+      schema:
+        type: string
+        format: uuid
+        pattern: '^[0-9a-fA-F-]{36}$'
+  responses:
+    Unauthorized:
+      description: Missing or invalid bearer token (invalid_token, token_revoked).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: The administrator role is required (administrator_required).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: The requested user, assignment, period or membership was not found.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: The operation conflicts with the current state of the resource.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ValidationError:
+      description: Request validation failed.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InternalServerError:
+      description: Internal server error.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    UserLogin:
+      type: object
+      required:
+        - username
+        - password
+      additionalProperties: false
+      properties:
+        username:
+          type: string
+          minLength: 1
+          description: >-
+            Username or a verified phone number in E.164 format. A phone number
+            is resolved through an active verified login method.
+        password:
+          type: string
+          minLength: 1
+    TokenResponse:
+      type: object
+      required:
+        - access_token
+        - token_type
+        - expires_at
+      properties:
+        access_token:
+          type: string
+        token_type:
+          type: string
+          const: bearer
+        expires_at:
+          type: string
+          format: date-time
+    Error:
+      type: object
+      required:
+        - detail
+      properties:
+        detail: {}
+    PersonId:
+      type: string
+      pattern: '^[0-9]+$'
+      description: 'Стабильный person_id OMS2: BIGINT в БД-источнике, десятичная строка в JSON, JWT и Kafka.'
+    RoleCode:
+      type: string
+      enum:
+        - manager
+        - supervisor
+        - administrator
+        - external_user
+    RoleAssignmentCreate:
+      type: object
+      required:
+        - role_code
+        - valid_from
+        - reason
+      additionalProperties: false
+      properties:
+        role_code:
+          $ref: '#/components/schemas/RoleCode'
+        operator_employment_period_id:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        operator_position_assignment_id:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        membership_id:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        valid_from:
+          type: string
+          format: date-time
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 255
+    RoleAssignment:
+      type: object
+      required:
+        - assignment_id
+        - user_id
+        - role_code
+        - status
+        - valid_from
+      properties:
+        assignment_id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        person_id:
+          oneOf:
+            - $ref: '#/components/schemas/PersonId'
+            - type: 'null'
+        role_code:
+          $ref: '#/components/schemas/RoleCode'
+        status:
+          type: string
+          enum:
+            - active
+            - revoked
+        valid_from:
+          type: string
+          format: date-time
+        valid_to:
+          type:
+            - string
+            - 'null'
+          format: date-time
+        operator_employment_period_id:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        operator_position_assignment_id:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        organization_id:
+          type:
+            - string
+            - 'null'
+          format: uuid
+    RoleAssignmentRevoke:
+      type: object
+      required:
+        - effective_at
+        - reason
+      properties:
+        effective_at:
+          type: string
+          format: date-time
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 255
+    RoleAssignmentRevoked:
+      type: object
+      required:
+        - assignment_id
+        - status
+        - valid_to
+        - revoked_by_user_id
+        - reason
+      properties:
+        assignment_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum:
+            - revoked
+        valid_to:
+          type: string
+          format: date-time
+        revoked_by_user_id:
+          type: string
+          format: uuid
+        reason:
+          type: string
+    OperatorEmploymentPeriodCreate:
+      type: object
+      required:
+        - starts_at
+        - position_code
+        - reason
+      additionalProperties: false
+      properties:
+        starts_at:
+          type: string
+          format: date-time
+        position_code:
+          type: string
+          minLength: 1
+          maxLength: 64
+        personnel_number:
+          type:
+            - string
+            - 'null'
+          maxLength: 250
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 255
+    OperatorEmploymentPeriod:
+      type: object
+      required:
+        - operator_employment_period_id
+        - user_id
+        - status
+        - starts_at
+        - position_assignment
+        - created_at
+      properties:
+        operator_employment_period_id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum:
+            - active
+            - terminated
+        starts_at:
+          type: string
+          format: date-time
+        ends_at:
+          type:
+            - string
+            - 'null'
+          format: date-time
+        personnel_number:
+          type:
+            - string
+            - 'null'
+          maxLength: 250
+        position_assignment:
+          $ref: '#/components/schemas/OperatorPositionAssignment'
+        created_at:
+          type: string
+          format: date-time
+    OperatorPositionAssignment:
+      type: object
+      required:
+        - operator_position_assignment_id
+        - position_code
+        - status
+        - starts_at
+      properties:
+        operator_position_assignment_id:
+          type: string
+          format: uuid
+        position_code:
+          type: string
+        status:
+          type: string
+          enum:
+            - active
+            - terminated
+        starts_at:
+          type: string
+          format: date-time
+        ends_at:
+          type:
+            - string
+            - 'null'
+          format: date-time
+    OperatorEmploymentPeriodTerminate:
+      type: object
+      required:
+        - effective_at
+        - reason
+      additionalProperties: false
+      properties:
+        effective_at:
+          type: string
+          format: date-time
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 255
+    OperatorEmploymentPeriodTerminated:
+      type: object
+      required:
+        - operator_employment_period_id
+        - status
+        - ends_at
+        - revoked_role_assignments
+      properties:
+        operator_employment_period_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum:
+            - terminated
+        ends_at:
+          type: string
+          format: date-time
+        revoked_role_assignments:
+          type: integer
+          minimum: 0
+    ExternalMembershipCreate:
+      type: object
+      required:
+        - organization_id
+        - valid_from
+      additionalProperties: false
+      properties:
+        organization_id:
+          type: string
+          format: uuid
+        valid_from:
+          type: string
+          format: date-time
+        valid_to:
+          type:
+            - string
+            - 'null'
+          format: date-time
+    ExternalMembership:
+      type: object
+      required:
+        - membership_id
+        - user_id
+        - organization_id
+        - status
+        - valid_from
+        - created_at
+      properties:
+        membership_id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        organization_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum:
+            - active
+            - revoked
+        valid_from:
+          type: string
+          format: date-time
+        valid_to:
+          type:
+            - string
+            - 'null'
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    ExternalMembershipRevoke:
+      type: object
+      required:
+        - effective_at
+        - reason
+      additionalProperties: false
+      properties:
+        effective_at:
+          type: string
+          format: date-time
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 255
+    ExternalMembershipRevoked:
+      type: object
+      required:
+        - membership_id
+        - status
+        - valid_to
+        - revoked_role_assignments
+      properties:
+        membership_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum:
+            - revoked
+        valid_to:
+          type: string
+          format: date-time
+        revoked_role_assignments:
+          type: integer
+          minimum: 0
+    PerformerLinkUpdate:
+      type: object
+      required:
+        - person_id
+      additionalProperties: false
+      properties:
+        person_id:
+          oneOf:
+            - $ref: '#/components/schemas/PersonId'
+            - type: 'null'
+    PerformerLink:
+      type: object
+      required:
+        - user_id
+        - person_id
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        person_id:
+          oneOf:
+            - $ref: '#/components/schemas/PersonId'
+            - type: 'null'

@@ -5,8 +5,9 @@
 ## Функции
 
 - Авторизация пользователя по логину и паролю.
-- Выпуск JWT access token для пользователя.
-- Выпуск JWT access token для микросервисов `OMS2`, `OMS3`, `OMS4`, `OMS5`.
+- Выпуск JWT access token для пользователя с подписью RS256.
+- Выпуск JWT access token для микросервисов `OMS2`, `OMS3`, `OMS4`, `OMS5` с подписью RS256.
+- Публикация public JWKS для локальной проверки токенов.
 - Проверка JWT-токена через endpoint `/auth/verify`.
 - Публикация событий авторизации в Kafka.
 - Хранение ролей, сроков работы операторов и внешних членств.
@@ -26,6 +27,8 @@
 - confluent-kafka
 
 ## API
+
+Source OpenAPI fragment: `api/openapi.yaml`. Он содержит public operation `POST /v1/auth/token` и ops Identity operations с `x-oms-plane: ops`; внутренние `/auth/service-token` и `/auth/verify` в fragment не входят.
 
 ### Health check
 
@@ -68,6 +71,16 @@ Content-Type: application/json
 }
 ```
 
+User token подписан RS256, содержит `kid` в header и claims `iss=urn:it-spectr:oms1`, `aud=oms-api`, `typ=user`, `sub`, `uid`, `roles`, `scopes`, `auth_version`, `iat`, `exp`, `jti`. Дополнительно могут присутствовать `person_id` и `organization_id`.
+
+### Получить публичные ключи
+
+```http
+GET /.well-known/jwks.json
+```
+
+JWKS не требует токена и возвращает только public RSA parameters (`kty`, `use`, `alg`, `kid`, `n`, `e`). Private key в ответ не попадает. Endpoint доступен по ClusterIP сервиса OMS1 и не публикуется через API Gateway.
+
 ### Получить сервисный токен
 
 ```http
@@ -83,6 +96,8 @@ Content-Type: application/json
   "client_secret": "replace-with-OMS2_SERVICE_SECRET"
 }
 ```
+
+Service token содержит `aud` равный `client_id`, `typ=service`, `sub`, `scopes`, `iat`, `exp`, `jti` и тот же `iss`.
 
 ### Проверить токен
 
@@ -121,9 +136,13 @@ Authorization: Bearer <token>
 | Переменная | Значение по умолчанию | Назначение |
 | --- | --- | --- |
 | `SERVICE_NAME` | `OMS1` | Имя сервиса |
-| `JWT_SECRET_KEY` | `change-me` | Секрет подписи JWT |
-| `JWT_ALGORITHM` | `HS256` | Алгоритм JWT |
-| `ACCESS_TOKEN_EXPIRE_MINUTES` | `60` | Время жизни токена |
+| `JWT_ISSUER` | `urn:it-spectr:oms1` | Issuer access tokens |
+| `JWT_USER_AUDIENCE` | `oms-api` | Audience user access token |
+| `JWT_PRIVATE_KEY` | _нет_ | PEM private RSA key в Secret, не хранить в Git |
+| `JWT_PRIVATE_KEY_PATH` | _нет_ | Путь к PEM private RSA key в runtime secret volume |
+| `JWT_KEY_ID` | thumbprint ключа | `kid` в JWT header; при ротации задаётся явно |
+| `JWT_PREVIOUS_PUBLIC_KEYS` | _нет_ | JSON array предыдущих public keys `[{"kid": "...", "public_key_pem": "..."}]` |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | `60` | Общий TTL user и service access token |
 | `KAFKA_BOOTSTRAP_SERVERS` | `kafka.oms.svc.cluster.local:9092` | Kafka bootstrap servers |
 | `DATABASE_URL` | `postgresql+psycopg://oms1@oms1-postgres.oms.svc.cluster.local:5432/oms1` | PostgreSQL connection URL. В k8s задается через Secret-backed env |
 | `ADMIN_INITIAL_PASSWORD` | _нет_ | Начальный пароль `admin` для seed, не хранить в Git |
@@ -131,6 +150,30 @@ Authorization: Bearer <token>
 | `OMS3_SERVICE_SECRET` | _нет_ | Service secret `OMS3` для seed, не хранить в Git |
 | `OMS4_SERVICE_SECRET` | _нет_ | Service secret `OMS4` для seed, не хранить в Git |
 | `OMS5_SERVICE_SECRET` | _нет_ | Service secret `OMS5` для seed, не хранить в Git |
+
+## Ключи подписи
+
+OMS1 выпускает access tokens только алгоритмом RS256. Private key читается из `JWT_PRIVATE_KEY` или `JWT_PRIVATE_KEY_PATH`; файл и значение переменной не хранятся в Git. Для Dev/Kind ключ создаётся отдельно от Staging/Production.
+
+```bash
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out oms1-jwt.pem
+openssl rsa -in oms1-jwt.pem -pubout -out oms1-jwt.pub.pem
+```
+
+Kubernetes Secret `oms1-secret` должен содержать `JWT_PRIVATE_KEY` с PEM private key. `JWT_PREVIOUS_PUBLIC_KEYS` заполняется при ротации, чтобы JWKS отдавал новый и предыдущий public keys одновременно:
+
+```json
+[
+  {
+    "kid": "oms1-2026-11",
+    "public_key_pem": "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----"
+  }
+]
+```
+
+`kid` активного ключа задаётся `JWT_KEY_ID`. Если переменная пуста, используется RFC 7638 thumbprint. Предыдущий key хранится в JWKS не меньше максимального TTL плюс 60 секунд.
+
+TTL задаётся одной переменной `ACCESS_TOKEN_EXPIRE_MINUTES` для user и service tokens: Dev/Kind использует `60`, Staging/Production - значение от `1` до `5`.
 
 ## PostgreSQL storage
 
@@ -210,7 +253,10 @@ POST http://oms.local/oms1/auth/token
 
 ```bash
 docker build -t oms1:latest .
-docker run --rm -p 8001:8000 -e JWT_SECRET_KEY=dev-secret oms1:latest
+docker run --rm -p 8001:8000 \
+  -e JWT_PRIVATE_KEY_PATH=/run/secrets/oms1-jwt.pem \
+  -v "$PWD/oms1-jwt.pem:/run/secrets/oms1-jwt.pem:ro" \
+  oms1:latest
 ```
 
 ## Kubernetes
