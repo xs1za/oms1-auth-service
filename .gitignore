@@ -14,3 +14,4 @@ k8s/secret.yaml
 *.pem
 *.key
 secrets/
+.env.k8s*
