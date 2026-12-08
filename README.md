@@ -126,6 +126,8 @@ Authorization: Bearer <token>
 - auth.user_logged_in - пользователь получил access token.
 - auth.service_token_issued - выпущен токен сервиса.
 
+Consumer-ов у этих топиков сейчас нет.
+
 Читает от OMS2:
 
 - people.access.v1: people.identity.changed обновляет имя связанной учетной записи; people.merged объединяет связи пользователей.
@@ -236,17 +238,13 @@ http://localhost:8088
 
 Если нужен порт `8001` именно для общей Swagger UI страницы, освободите этот порт от OMS1 и запустите контейнер с `-p 8001:8080`. URL будет `http://localhost:8001`, не `http://localhost:8001/docs`.
 
-Через Gateway сервис доступен без port-forward. Встроенный Swagger UI OMS1:
-
-```text
-http://oms.local/oms1/docs
-```
+Через Gateway доступны API и операционные health endpoints `http://api.oms.test/health` и `http://ops.oms.test/oms1/health`. Встроенный Swagger UI через Gateway не публикуется; для него используйте port-forward из раздела Kubernetes.
 
 Браузером можно открыть `GET /health`; token endpoints нужно вызывать как `POST` из Swagger UI, Postman или `curl`:
 
 ```text
-GET  http://oms.local/oms1/health
-POST http://oms.local/oms1/auth/token
+GET  http://ops.oms.test/oms1/health
+POST http://api.oms.test/v1/auth/token
 ```
 
 ## Docker
