@@ -55,6 +55,12 @@ spec:
                   key: POSTGRES_PASSWORD
             - name: DATABASE_URL
               value: postgresql+psycopg://oms1:$(POSTGRES_PASSWORD)@oms1-postgres.oms.svc.cluster.local:5432/oms1
+          startupProbe:
+            httpGet:
+              path: /health/live
+              port: 8000
+            periodSeconds: 5
+            failureThreshold: 30
           readinessProbe:
             httpGet:
               path: /health/ready
