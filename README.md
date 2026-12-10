@@ -199,7 +199,7 @@ Seed создает пользователя `admin` и service clients `OMS2`, 
 D:/ProjectsDocker/extrawork/.runtime/oms1-postgres-data
 ```
 
-Если эту папку не удалять, данные сохраняются после перезагрузки компьютера или Docker Desktop. Восстановление окружения выполняется по `platform/docs/K8S_FULL_SETUP.md`, пункт 16.
+Если эту папку не удалять, данные сохраняются после перезагрузки компьютера или Docker Desktop. Восстановление окружения выполняется по `platform/docs/K8S_FULL_SETUP.md`, раздел 7.2.
 
 Перед применением manifests создать реальный Kubernetes Secret `oms1-secret` из значений `.env.k8s.oms1` по инструкции `platform/docs/K8S_FULL_SETUP.md`. Secret-файлы с паролями не хранятся в репозитории.
 
