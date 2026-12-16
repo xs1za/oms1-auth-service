@@ -108,6 +108,8 @@ class AccessTokenTestCase(unittest.TestCase):
         self.assertEqual(claims["exp"] - claims["iat"], 3600)
         self.assertTrue(claims["jti"])
         self.assertNotIn("roles", claims)
+        self.assertIsNone(response.refresh_token)
+        self.assertIsNone(response.refresh_expires_at)
 
     def test_user_token_contains_uid_roles_scopes_auth_version_and_audience(self):
         response = self.make_user_token(auth_version=3)
@@ -132,11 +134,14 @@ class AccessTokenTestCase(unittest.TestCase):
         self.assertEqual(claims["uid"], expected_uid)
         self.assertEqual(claims["roles"], ["manager"])
         self.assertEqual(claims["scopes"], ["operations"])
+        self.assertEqual(claims["consents"], [])
         self.assertEqual(claims["auth_version"], 3)
         self.assertEqual(claims["person_id"], "1042")
         self.assertIsInstance(claims["iat"], int)
         self.assertIsInstance(claims["exp"], int)
         self.assertTrue(claims["jti"])
+        self.assertTrue(response.refresh_token)
+        self.assertIsNotNone(response.refresh_expires_at)
 
     def test_single_ttl_setting_applies_to_user_and_service_tokens(self):
         settings.access_token_expire_minutes = 5

@@ -1,0 +1,37 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: oms1-retention
+  namespace: oms
+spec:
+  schedule: "17 3 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: retention
+              image: oms1:latest
+              imagePullPolicy: IfNotPresent
+              command: ["python", "-m", "app.retention"]
+              env:
+                - name: POSTGRES_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: oms1-secret
+                      key: POSTGRES_PASSWORD
+                - name: DATABASE_URL
+                  value: postgresql+psycopg://oms1:$(POSTGRES_PASSWORD)@oms1-postgres.oms.svc.cluster.local:5432/oms1
+              envFrom:
+                - configMapRef:
+                    name: oms1-config
+                - secretRef:
+                    name: oms1-secret
+              resources:
+                requests:
+                  cpu: 25m
+                  memory: 64Mi

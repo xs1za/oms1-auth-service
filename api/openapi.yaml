@@ -51,6 +51,279 @@ paths:
           $ref: '#/components/responses/ValidationError'
         '500':
           $ref: '#/components/responses/InternalServerError'
+  /v1/auth/registration/phone-verifications:
+    post:
+      operationId: oms1StartRegistrationPhoneVerification
+      summary: Send a registration OTP SMS
+      description: >-
+        Validates and normalizes the phone, reserves a limited SMS slot and
+        sends a one-time code through the configured provider. The response is
+        identical for free and already registered numbers.
+      tags:
+        - auth
+      x-oms-owner: OMS1
+      x-oms-plane: public
+      x-oms-api-family: auth
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegistrationChallengeRequest'
+            example:
+              phone: '+79991234567'
+              locale: ru-RU
+      responses:
+        '202':
+          description: OTP challenge issued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RegistrationChallengeResponse'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/auth/registration/phone-verifications/{challengeId}/confirm:
+    post:
+      operationId: oms1ConfirmRegistrationPhoneVerification
+      summary: Confirm a registration OTP code
+      description: >-
+        Verifies the code and returns a one-time registration ticket. The
+        ticket is stored only as a hash and is valid for 15 minutes.
+      tags:
+        - auth
+      x-oms-owner: OMS1
+      x-oms-plane: public
+      x-oms-api-family: auth
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/ChallengeId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CodeConfirm'
+            example:
+              code: '000000'
+      responses:
+        '200':
+          description: Phone confirmed and registration ticket issued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RegistrationTicketResponse'
+        '410':
+          $ref: '#/components/responses/Gone'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /v1/auth/registration:
+    post:
+      operationId: oms1CompleteRegistration
+      summary: Complete performer registration
+      description: >-
+        Creates the OMS2 person through the internal registration API, then
+        creates the OMS1 account, consents, performer role and refresh token.
+        The operation is idempotent per registration ticket. The header
+        Idempotency-Key is required and must be a UUID.
+      tags:
+        - auth
+      x-oms-owner: OMS1
+      x-oms-plane: public
+      x-oms-api-family: auth
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegistrationComplete'
+            example:
+              registration_ticket: opaque-ticket
+              password: S3cure-pass
+              last_name: Петров
+              first_name: Иван
+              middle_name: null
+              gender: M
+              email: ivan@example.com
+              consents:
+                - code: personal_data_processing
+                  version: '2026-05-01'
+                  accepted: true
+                - code: self_employed_terms
+                  version: '2026-05-01'
+                  accepted: true
+      responses:
+        '201':
+          description: Performer account created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RegistrationResponse'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '410':
+          $ref: '#/components/responses/Gone'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/auth/refresh:
+    post:
+      operationId: oms1RefreshSession
+      summary: Rotate a refresh token
+      description: >-
+        Rotates a valid refresh token within its family. Reuse of a revoked
+        token revokes the whole token family and returns refresh_token_reused.
+      tags:
+        - auth
+      x-oms-owner: OMS1
+      x-oms-plane: public
+      x-oms-api-family: auth
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '200':
+          description: Session refreshed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /v1/auth/logout:
+    post:
+      operationId: oms1Logout
+      summary: Revoke the current session
+      description: >-
+        Revokes the supplied refresh-token family or every active refresh token
+        of the authenticated user and bumps auth_version. The operation is
+        idempotent and returns 204.
+      tags:
+        - auth
+      x-oms-owner: OMS1
+      x-oms-plane: public
+      x-oms-api-family: auth
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LogoutRequest'
+      responses:
+        '204':
+          description: Session revoked
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /v1/auth/me:
+    get:
+      operationId: oms1GetCurrentUser
+      summary: Return the current account
+      description: >-
+        Returns the authenticated account, its roles, scopes, linked person_id
+        and organization_id.
+      tags:
+        - auth
+      x-oms-owner: OMS1
+      x-oms-plane: public
+      x-oms-api-family: auth
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Current account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthMe'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /v1/auth/password-reset/requests:
+    post:
+      operationId: oms1StartPasswordReset
+      summary: Request a password-reset OTP
+      description: >-
+        Always returns 202 when the shared SMS limit allows a delivery and never
+        reveals whether the account exists. Unknown numbers receive a text
+        without a code.
+      tags:
+        - auth
+      x-oms-owner: OMS1
+      x-oms-plane: public
+      x-oms-api-family: auth
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordResetRequest'
+            example:
+              phone: '+79991234567'
+      responses:
+        '202':
+          description: Password-reset request accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PasswordResetResponse'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/auth/password-reset/confirm:
+    post:
+      operationId: oms1ConfirmPasswordReset
+      summary: Confirm a password reset
+      description: >-
+        Sets a new password, revokes every refresh token of the account and
+        bumps auth_version. The reset request is valid for 15 minutes.
+      tags:
+        - auth
+      x-oms-owner: OMS1
+      x-oms-plane: public
+      x-oms-api-family: auth
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordResetConfirm'
+            example:
+              request_id: 0f3b7a52-4f4a-4f6e-9d3e-2f1a6c8b7d10
+              code: '000000'
+              new_password: New-secure-pass
+      responses:
+        '204':
+          description: Password changed
+        '410':
+          $ref: '#/components/responses/Gone'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /v1/users/{userId}/role-assignments:
     post:
       operationId: oms1CreateRoleAssignment
@@ -425,6 +698,23 @@ components:
         type: string
         format: uuid
         pattern: '^[0-9a-fA-F-]{36}$'
+    ChallengeId:
+      name: challengeId
+      in: path
+      required: true
+      description: Phone verification challenge UUID.
+      schema:
+        type: string
+        format: uuid
+        pattern: '^[0-9a-fA-F-]{36}$'
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: UUID that identifies the registration completion request.
+      schema:
+        type: string
+        format: uuid
   responses:
     Unauthorized:
       description: Missing or invalid bearer token (invalid_token, token_revoked).
@@ -462,6 +752,30 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    Gone:
+      description: The challenge, registration ticket or reset request has expired (registration_challenge_expired, registration_ticket_expired, reset_request_expired).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    TooManyRequests:
+      description: SMS delivery limit, resend cooldown or OTP attempt limit (sms_limit_exceeded, retry_too_soon, too_many_attempts).
+      headers:
+        Retry-After:
+          description: Seconds until the limiting condition is cleared.
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ServiceUnavailable:
+      description: The SMS provider or OMS2 registration service is unavailable (sms_provider_unavailable, people_service_unavailable).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
   schemas:
     UserLogin:
       type: object
@@ -494,6 +808,17 @@ components:
         expires_at:
           type: string
           format: date-time
+        refresh_token:
+          type:
+            - string
+            - 'null'
+          description: Present for user sessions.
+        refresh_expires_at:
+          type:
+            - string
+            - 'null'
+          format: date-time
+          description: Present for user sessions.
     Error:
       type: object
       required:
@@ -511,6 +836,7 @@ components:
         - supervisor
         - administrator
         - external_user
+        - performer
     RoleAssignmentCreate:
       type: object
       required:
@@ -864,3 +1190,294 @@ components:
           oneOf:
             - $ref: '#/components/schemas/PersonId'
             - type: 'null'
+    RegistrationChallengeRequest:
+      type: object
+      required:
+        - phone
+      additionalProperties: false
+      properties:
+        phone:
+          type: string
+          minLength: 1
+          description: Phone number in any accepted format; normalized to E.164.
+        locale:
+          type:
+            - string
+            - 'null'
+          maxLength: 16
+          description: SMS locale; only ru-RU is supported and used for OTP templates.
+          enum:
+            - ru-RU
+    RegistrationChallengeResponse:
+      type: object
+      required:
+        - challenge_id
+        - expires_at
+        - retry_after_seconds
+        - delivery_channel
+      properties:
+        challenge_id:
+          type: string
+          format: uuid
+        expires_at:
+          type: string
+          format: date-time
+        retry_after_seconds:
+          type: integer
+          minimum: 0
+        delivery_channel:
+          type: string
+          const: sms
+    CodeConfirm:
+      type: object
+      required:
+        - code
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 16
+    RegistrationTicketResponse:
+      type: object
+      required:
+        - registration_ticket
+        - expires_at
+        - phone
+      properties:
+        registration_ticket:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+        phone:
+          type: string
+          pattern: '^\+[0-9]{10,15}$'
+    ConsentInput:
+      type: object
+      required:
+        - code
+        - version
+        - accepted
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 64
+        version:
+          type: string
+          minLength: 1
+          maxLength: 32
+        accepted:
+          type: boolean
+    RegistrationComplete:
+      type: object
+      required:
+        - registration_ticket
+        - password
+        - last_name
+        - first_name
+        - consents
+      additionalProperties: false
+      properties:
+        registration_ticket:
+          type: string
+          minLength: 1
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+        last_name:
+          type: string
+          minLength: 1
+          maxLength: 255
+        first_name:
+          type: string
+          minLength: 1
+          maxLength: 255
+        middle_name:
+          type:
+            - string
+            - 'null'
+          maxLength: 255
+        gender:
+          type:
+            - string
+            - 'null'
+          maxLength: 16
+        email:
+          type:
+            - string
+            - 'null'
+          maxLength: 320
+        consents:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConsentInput'
+    RegistrationUser:
+      type: object
+      required:
+        - user_id
+        - person_id
+        - roles
+        - display_name
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        person_id:
+          oneOf:
+            - $ref: '#/components/schemas/PersonId'
+            - type: 'null'
+        roles:
+          type: array
+          items:
+            $ref: '#/components/schemas/RoleCode'
+        display_name:
+          type:
+            - string
+            - 'null'
+    PerformerSummary:
+      type: object
+      description: Performer summary returned by OMS2 after person creation.
+      properties:
+        status:
+          type: string
+        funnel_stage:
+          type: string
+        rating:
+          type:
+            - number
+            - 'null'
+        missing_documents:
+          type: array
+          items:
+            type: string
+    RegistrationResponse:
+      type: object
+      required:
+        - access_token
+        - token_type
+        - expires_at
+        - refresh_token
+        - refresh_expires_at
+        - user
+        - performer
+      properties:
+        access_token:
+          type: string
+        token_type:
+          type: string
+          const: bearer
+        expires_at:
+          type: string
+          format: date-time
+        refresh_token:
+          type: string
+        refresh_expires_at:
+          type: string
+          format: date-time
+        user:
+          $ref: '#/components/schemas/RegistrationUser'
+        performer:
+          $ref: '#/components/schemas/PerformerSummary'
+    RefreshRequest:
+      type: object
+      required:
+        - refresh_token
+      additionalProperties: false
+      properties:
+        refresh_token:
+          type: string
+          minLength: 1
+    LogoutRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        refresh_token:
+          type:
+            - string
+            - 'null'
+          minLength: 1
+    AuthMe:
+      type: object
+      required:
+        - user_id
+        - person_id
+        - roles
+        - scopes
+        - display_name
+        - organization_id
+        - is_active
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        person_id:
+          oneOf:
+            - $ref: '#/components/schemas/PersonId'
+            - type: 'null'
+        roles:
+          type: array
+          items:
+            $ref: '#/components/schemas/RoleCode'
+        scopes:
+          type: array
+          items:
+            type: string
+        display_name:
+          type:
+            - string
+            - 'null'
+        organization_id:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        is_active:
+          type: boolean
+    PasswordResetRequest:
+      type: object
+      required:
+        - phone
+      additionalProperties: false
+      properties:
+        phone:
+          type: string
+          minLength: 1
+    PasswordResetResponse:
+      type: object
+      required:
+        - request_id
+        - expires_at
+        - delivery_channel
+      properties:
+        request_id:
+          type: string
+          format: uuid
+        expires_at:
+          type: string
+          format: date-time
+        delivery_channel:
+          type: string
+          const: sms
+    PasswordResetConfirm:
+      type: object
+      required:
+        - request_id
+        - code
+        - new_password
+      additionalProperties: false
+      properties:
+        request_id:
+          type: string
+          format: uuid
+        code:
+          type: string
+          minLength: 1
+          maxLength: 16
+        new_password:
+          type: string
+          minLength: 8
+          maxLength: 128

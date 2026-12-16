@@ -6,7 +6,6 @@ from sqlalchemy.orm import Session
 
 from app.access import as_aware, bump_auth_version
 from app.database import SessionLocal
-from app.main import password_context
 from app.models import (
     AccessRoleAssignment,
     OperatorEmploymentPeriod,
@@ -15,6 +14,7 @@ from app.models import (
     ServiceClient,
     User,
 )
+from app.security import password_context
 from app.settings import settings
 
 
@@ -27,8 +27,14 @@ BOOTSTRAP_POSITION_NAME = "Оператор ПО"
 SERVICE_CLIENTS = {
     "OMS2": (settings.oms2_service_secret, ["auth.verify", "employees"]),
     "OMS3": (settings.oms3_service_secret, ["auth.verify", "reports"]),
-    "OMS4": (settings.oms4_service_secret, ["auth.verify", "notifications"]),
-    "OMS5": (settings.oms5_service_secret, ["auth.verify", "operations"]),
+    "OMS4": (
+        settings.oms4_service_secret,
+        ["auth.verify", "notifications", "offers:delivery"],
+    ),
+    "OMS5": (
+        settings.oms5_service_secret,
+        ["auth.verify", "operations", "employees:blocking:read"],
+    ),
 }
 
 
@@ -175,7 +181,11 @@ def seed_auth_data(db: Session) -> dict[str, int]:
             bump_auth_version(admin)
 
     for client_id, (secret, scopes) in SERVICE_CLIENTS.items():
-        if db.query(ServiceClient).filter(ServiceClient.client_id == client_id).one_or_none() is not None:
+        existing_client = db.query(ServiceClient).filter(ServiceClient.client_id == client_id).one_or_none()
+        if existing_client is not None:
+            merged_scopes = list(dict.fromkeys([*(existing_client.scopes or []), *scopes]))
+            if set(merged_scopes) != set(existing_client.scopes or []):
+                existing_client.scopes = merged_scopes
             continue
         service_secret = require_secret(secret, f"{client_id}_SERVICE_SECRET")
         db.add(

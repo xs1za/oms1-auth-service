@@ -12,12 +12,15 @@ from app.models import (
     OperatorPositionAssignment,
     ServiceClient,
     User,
+    UserConsent,
 )
 
 OPERATOR_ROLES = {"manager", "supervisor", "administrator"}
 EXTERNAL_ROLE = "external_user"
-ROLE_CODES = OPERATOR_ROLES | {EXTERNAL_ROLE}
+PERFORMER_ROLE = "performer"
+ROLE_CODES = OPERATOR_ROLES | {EXTERNAL_ROLE, PERFORMER_ROLE}
 EXTERNAL_SCOPES = ["shifts:publish", "assignment_stats:read"]
+REQUIRED_CONSENT_CODES = ("personal_data_processing", "self_employed_terms")
 
 
 def utcnow() -> datetime:
@@ -28,8 +31,8 @@ def as_aware(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
-def api_error(status_code: int, code: str, message: str) -> HTTPException:
-    return HTTPException(status_code=status_code, detail={"code": code, "message": message})
+def api_error(status_code: int, code: str, message: str, headers: dict | None = None) -> HTTPException:
+    return HTTPException(status_code=status_code, detail={"code": code, "message": message}, headers=headers)
 
 
 def active_assignments(db: Session, user_id: str, at: datetime | None = None) -> list[AccessRoleAssignment]:
@@ -84,6 +87,16 @@ def effective_scopes(db: Session, user: User) -> list[str]:
             if scope not in scopes:
                 scopes.append(scope)
     return scopes
+
+
+def accepted_consents(db: Session, user_id: str) -> list[str]:
+    codes = (
+        db.query(UserConsent.consent_code)
+        .filter(UserConsent.user_id == user_id)
+        .distinct()
+        .all()
+    )
+    return sorted({code for (code,) in codes if code})
 
 
 def bump_auth_version(user: User) -> None:

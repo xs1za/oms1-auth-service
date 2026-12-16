@@ -1,6 +1,19 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, JSON, String, text
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    JSON,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -264,3 +277,120 @@ class ServiceClient(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
     )
+
+
+class RegistrationChallenge(Base):
+    __tablename__ = "registration_challenges"
+    __table_args__ = (
+        CheckConstraint(
+            "purpose IN ('registration', 'password_reset')",
+            name="ck_registration_challenge_purpose",
+        ),
+        CheckConstraint(
+            "status IN ('issued', 'verified', 'consumed', 'expired', 'account_exists')",
+            name="ck_registration_challenge_status",
+        ),
+        Index("ix_registration_challenge_phone_purpose", "phone_hash", "purpose", "created_at"),
+        Index("ix_registration_challenge_status_expires", "status", "expires_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    purpose: Mapped[str] = mapped_column(String(32), nullable=False)
+    phone_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    phone_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", name="fk_registration_challenge_user"), nullable=True, index=True
+    )
+    code_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="issued")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    resend_available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class RegistrationTicket(Base):
+    __tablename__ = "registration_tickets"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('issued', 'person_created', 'consumed')",
+            name="ck_registration_ticket_status",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    challenge_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("registration_challenges.id", name="fk_registration_ticket_challenge"),
+        nullable=False,
+        index=True,
+    )
+    ticket_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    phone_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    phone_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="issued")
+    person_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    performer_summary: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class UserConsent(Base):
+    __tablename__ = "user_consents"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "consent_code",
+            "version",
+            name="uq_user_consent_user_code_version",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", name="fk_user_consent_user"), nullable=False, index=True
+    )
+    consent_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    version: Mapped[str] = mapped_column(String(32), nullable=False)
+    accepted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    accepted_by_user_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
+
+class RefreshToken(Base):
+    __tablename__ = "refresh_tokens"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", name="fk_refresh_token_user"), nullable=False, index=True
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    family_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    replaced_by_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("refresh_tokens.id", name="fk_refresh_token_replaced_by"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class OtpSmsDelivery(Base):
+    __tablename__ = "otp_sms_deliveries"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'sent', 'failed')",
+            name="ck_otp_sms_delivery_status",
+        ),
+        Index("ix_otp_sms_delivery_phone_reserved", "phone_hash", "reserved_at"),
+        Index("ix_otp_sms_delivery_reserved_at", "reserved_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    phone_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    purpose: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    reserved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    provider_message_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
