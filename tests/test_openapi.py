@@ -5,7 +5,22 @@ import yaml
 
 SPEC_PATH = Path(__file__).resolve().parents[1] / "api" / "openapi.yaml"
 
-PUBLIC_PATH = "/v1/auth/token"
+PUBLIC_OPERATIONS = {
+    ("post", "/v1/auth/token"): "oms1UserToken",
+    ("post", "/v1/auth/registration/phone-verifications"): "oms1StartRegistrationPhoneVerification",
+    (
+        "post",
+        "/v1/auth/registration/phone-verifications/{challengeId}/confirm",
+    ): "oms1ConfirmRegistrationPhoneVerification",
+    ("post", "/v1/auth/registration"): "oms1CompleteRegistration",
+    ("post", "/v1/auth/refresh"): "oms1RefreshSession",
+    ("post", "/v1/auth/logout"): "oms1Logout",
+    ("get", "/v1/auth/me"): "oms1GetCurrentUser",
+    ("post", "/v1/auth/password-reset/requests"): "oms1StartPasswordReset",
+    ("post", "/v1/auth/password-reset/confirm"): "oms1ConfirmPasswordReset",
+}
+PUBLIC_PATHS = {path for _, path in PUBLIC_OPERATIONS}
+BEARER_PUBLIC_PATHS = {"/v1/auth/logout", "/v1/auth/me"}
 IDENTITY_OPERATIONS = {
     ("post", "/v1/users/{userId}/role-assignments"): "oms1CreateRoleAssignment",
     ("post", "/v1/role-assignments/{assignmentId}/revoke"): "oms1RevokeRoleAssignment",
@@ -57,14 +72,19 @@ class OpenApiFragmentTest(unittest.TestCase):
         self.assertEqual(self.spec["info"]["x-oms-owner"], "OMS1")
         self.assertEqual(self.spec["x-oms-owner"], "OMS1")
 
-    def test_public_auth_operation_is_exposed_on_public_plane(self):
-        operation = self.spec["paths"][PUBLIC_PATH]["post"]
-        self.assertEqual(operation["operationId"], "oms1UserToken")
-        self.assertEqual(operation["x-oms-owner"], "OMS1")
-        self.assertEqual(operation["x-oms-plane"], "public")
-        self.assertEqual(operation["x-oms-api-family"], "auth")
-        self.assertEqual(operation.get("security", []), [])
-        self.assertNotIn("x-required-roles", operation)
+    def test_public_auth_operations_are_exposed_on_public_plane(self):
+        for key, expected_id in PUBLIC_OPERATIONS.items():
+            method, path = key
+            operation = self.spec["paths"][path][method]
+            self.assertEqual(operation["operationId"], expected_id)
+            self.assertEqual(operation["x-oms-owner"], "OMS1")
+            self.assertEqual(operation["x-oms-plane"], "public")
+            self.assertEqual(operation["x-oms-api-family"], "auth")
+            if path in BEARER_PUBLIC_PATHS:
+                self.assertEqual(operation["security"], [{"bearerAuth": []}])
+            else:
+                self.assertEqual(operation.get("security", []), [])
+            self.assertNotIn("x-required-roles", operation)
 
     def test_identity_operations_are_operator_plane_and_require_administrator(self):
         for key, expected_id in IDENTITY_OPERATIONS.items():
@@ -79,7 +99,7 @@ class OpenApiFragmentTest(unittest.TestCase):
 
     def test_internal_backend_paths_are_not_published(self):
         paths = set(self.spec["paths"])
-        self.assertEqual(paths, {PUBLIC_PATH, *(path for _, path in IDENTITY_OPERATIONS)})
+        self.assertEqual(paths, {*PUBLIC_PATHS, *(path for _, path in IDENTITY_OPERATIONS)})
         for path in paths:
             self.assertNotIn("/admin", path)
             self.assertNotIn("/oms1", path)

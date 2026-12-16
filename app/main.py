@@ -1,25 +1,25 @@
 from datetime import datetime, timedelta, timezone
 import logging
 import os
-import re
 from threading import Thread
 from uuid import UUID, uuid4
 
-from fastapi import Depends, FastAPI, Request, status
+from fastapi import Depends, FastAPI, Header, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError
-from passlib.context import CryptContext
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app import token_keys
+from app import auth_flows, sessions, token_keys
 from app.access import (
     EXTERNAL_ROLE,
     ROLE_CODES,
+    accepted_consents,
     active_user,
     api_error,
     as_aware,
@@ -41,6 +41,7 @@ from app.access_consumer import run_access_consumer
 from app.database import get_db
 from app.kafka import publish_event
 from app.healthcheck.router import router as healthcheck_router
+from app.metrics import METRICS_REGISTRY
 from app.models import (
     AccessRoleAssignment,
     ExternalOrganizationMembership,
@@ -51,11 +52,13 @@ from app.models import (
     User,
     UserLoginMethod,
 )
+from app.otp import normalize_phone
+from app.security import password_context
 from app.settings import settings
 
 logger = logging.getLogger(settings.service_name)
 
-app = FastAPI(title="OMS1 Auth Service", version="0.3.0", root_path=settings.root_path)
+app = FastAPI(title="OMS1 Auth Service", version="0.4.0", root_path=settings.root_path)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:8088", "http://127.0.0.1:8088"],
@@ -65,7 +68,6 @@ app.add_middleware(
 )
 app.include_router(healthcheck_router)
 security = HTTPBearer(auto_error=False)
-password_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 
 class UserLogin(BaseModel):
@@ -86,6 +88,68 @@ class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     expires_at: datetime
+    refresh_token: str | None = None
+    refresh_expires_at: datetime | None = None
+
+
+class RegistrationStart(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    phone: str = Field(min_length=1)
+    locale: str | None = Field(default=None, max_length=16)
+
+
+class CodeConfirm(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(min_length=1, max_length=16)
+
+
+class ConsentInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(min_length=1, max_length=64)
+    version: str = Field(min_length=1, max_length=32)
+    accepted: bool = False
+
+
+class RegistrationComplete(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    registration_ticket: str = Field(min_length=1)
+    password: str
+    last_name: str = Field(min_length=1, max_length=255)
+    first_name: str = Field(min_length=1, max_length=255)
+    middle_name: str | None = Field(default=None, max_length=255)
+    gender: str | None = Field(default=None, max_length=16)
+    email: str | None = Field(default=None, max_length=320)
+    consents: list[ConsentInput] = Field(default_factory=list)
+
+
+class RefreshRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    refresh_token: str = Field(min_length=1)
+
+
+class LogoutRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    refresh_token: str | None = Field(default=None, min_length=1)
+
+
+class PasswordResetStart(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    phone: str = Field(min_length=1)
+
+
+class PasswordResetConfirm(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: UUID
+    code: str = Field(min_length=1, max_length=16)
+    new_password: str
 
 
 class RoleAssignmentCreate(BaseModel):
@@ -154,8 +218,14 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 
 @app.on_event("startup")
 def start_access_consumer() -> None:
+    settings.validate_runtime()
     if os.environ.get("ENABLE_ACCESS_CONSUMER", "true").lower() not in {"0", "false", "no"}:
         Thread(target=run_access_consumer, daemon=True).start()
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics() -> Response:
+    return Response(content=generate_latest(METRICS_REGISTRY), media_type=CONTENT_TYPE_LATEST)
 
 
 def create_token(
@@ -182,18 +252,30 @@ def create_token(
     return TokenResponse(access_token=token, expires_at=expires_at)
 
 
-def create_user_token(db: Session, user: User) -> TokenResponse:
+def create_user_token(
+    db: Session,
+    user: User,
+    *,
+    issue_refresh: bool = True,
+    family_id: str | None = None,
+) -> TokenResponse:
     organization_id = external_organization_id(db, user)
     extra = {
         "uid": user.id,
         "roles": roles_for(db, user),
         "auth_version": int(user.auth_version or 1),
+        "consents": accepted_consents(db, user.id),
     }
     if user.person_id is not None:
         extra["person_id"] = str(user.person_id)
     if organization_id is not None:
         extra["organization_id"] = organization_id
-    return create_token(user.username, "user", effective_scopes(db, user), extra)
+    response = create_token(user.username, "user", effective_scopes(db, user), extra)
+    if issue_refresh:
+        raw_token, row = sessions.issue_refresh_token(db, user.id, family_id=family_id)
+        response.refresh_token = raw_token
+        response.refresh_expires_at = as_aware(row.expires_at)
+    return response
 
 
 def decode_token(credentials: HTTPAuthorizationCredentials | None = Depends(security)) -> dict:
@@ -203,20 +285,6 @@ def decode_token(credentials: HTTPAuthorizationCredentials | None = Depends(secu
         return token_keys.decode_access_token(credentials.credentials)
     except JWTError as exc:
         raise api_error(status.HTTP_401_UNAUTHORIZED, "invalid_token", "Invalid token") from exc
-
-
-def normalize_phone(raw: str) -> str | None:
-    candidate = raw.strip()
-    if not candidate.startswith(("+", "8", "7")) or sum(character.isdigit() for character in candidate) < 10:
-        return None
-    digits = re.sub(r"[^\d]", "", candidate)
-    if len(digits) == 11 and digits.startswith("8"):
-        digits = "7" + digits[1:]
-    if len(digits) == 10:
-        digits = "7" + digits
-    if len(digits) < 10 or len(digits) > 15:
-        return None
-    return "+" + digits
 
 
 def find_login_user(db: Session, identifier: str) -> User | None:
@@ -294,6 +362,7 @@ def login(payload: UserLogin, db: Session = Depends(get_db)) -> TokenResponse:
     if not password_context.verify(payload.password, user.password_hash):
         raise api_error(status.HTTP_401_UNAUTHORIZED, "invalid_token", "Invalid credentials")
     token = create_user_token(db, user)
+    db.commit()
     publish_event("auth.user_logged_in", {"username": user.username, "at": utcnow()})
     return token
 
@@ -347,6 +416,142 @@ def verify_token(payload: dict = Depends(decode_token), db: Session = Depends(ge
         "organization_id": external_organization_id(db, user),
         "auth_version": int(user.auth_version or 1),
     }
+
+
+@app.post("/auth/registration/phone-verifications", status_code=status.HTTP_202_ACCEPTED)
+def start_registration(payload: RegistrationStart, db: Session = Depends(get_db)) -> dict:
+    return auth_flows.start_registration(db, payload.phone, payload.locale)
+
+
+@app.post("/auth/registration/phone-verifications/{challenge_id}/confirm")
+def confirm_registration(
+    challenge_id: str,
+    payload: CodeConfirm,
+    db: Session = Depends(get_db),
+) -> dict:
+    return auth_flows.confirm_registration(db, challenge_id, payload.code)
+
+
+@app.post("/auth/registration", status_code=status.HTTP_201_CREATED)
+def complete_registration(
+    payload: RegistrationComplete,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    db: Session = Depends(get_db),
+) -> dict:
+    if not idempotency_key:
+        raise api_error(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "validation_error",
+            "Idempotency-Key header is required",
+        )
+    try:
+        UUID(idempotency_key)
+    except (TypeError, ValueError):
+        raise api_error(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "validation_error",
+            "Idempotency-Key must be a UUID",
+        ) from None
+
+    outcome = auth_flows.complete_registration(
+        db,
+        payload.registration_ticket,
+        payload.password,
+        payload.last_name,
+        payload.first_name,
+        payload.middle_name,
+        payload.gender,
+        payload.email,
+        payload.consents,
+    )
+    token = create_user_token(db, outcome.user, issue_refresh=False)
+    token.refresh_token = outcome.refresh_token
+    token.refresh_expires_at = outcome.refresh_expires_at
+    return {
+        "access_token": token.access_token,
+        "token_type": token.token_type,
+        "expires_at": token.expires_at,
+        "refresh_token": token.refresh_token,
+        "refresh_expires_at": token.refresh_expires_at,
+        "user": {
+            "user_id": outcome.user.id,
+            "person_id": decimal_id(outcome.user.person_id),
+            "roles": roles_for(db, outcome.user),
+            "display_name": outcome.user.display_name,
+        },
+        "performer": outcome.performer,
+    }
+
+
+@app.post("/auth/refresh", response_model=TokenResponse)
+def refresh_session(payload: RefreshRequest, db: Session = Depends(get_db)) -> TokenResponse:
+    try:
+        user, refresh_value, row = sessions.rotate_refresh_token(db, payload.refresh_token)
+    except sessions.RefreshTokenReused as exc:
+        raise api_error(
+            status.HTTP_401_UNAUTHORIZED,
+            "refresh_token_reused",
+            "Refresh token was already used",
+        ) from exc
+    except sessions.InvalidRefreshToken as exc:
+        raise api_error(
+            status.HTTP_401_UNAUTHORIZED,
+            "invalid_token",
+            "Invalid refresh token",
+        ) from exc
+
+    response = create_user_token(db, user, issue_refresh=False)
+    response.refresh_token = refresh_value
+    response.refresh_expires_at = as_aware(row.expires_at)
+    db.commit()
+    return response
+
+
+@app.post("/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
+def logout(
+    payload: LogoutRequest | None = None,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    now = utcnow()
+    if payload is not None and payload.refresh_token:
+        row = sessions.find_refresh_token(db, payload.refresh_token)
+        if row is not None and row.user_id == user.id:
+            sessions.revoke_family(db, row.family_id, now)
+    else:
+        sessions.revoke_all_refresh_tokens(db, user.id, now)
+    bump_auth_version(user)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.get("/auth/me")
+def me(user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
+    return {
+        "user_id": user.id,
+        "person_id": decimal_id(user.person_id),
+        "roles": roles_for(db, user),
+        "scopes": effective_scopes(db, user),
+        "display_name": user.display_name,
+        "organization_id": external_organization_id(db, user),
+        "is_active": bool(user.is_active),
+    }
+
+
+@app.post("/auth/password-reset/requests", status_code=status.HTTP_202_ACCEPTED)
+def password_reset_request(payload: PasswordResetStart, db: Session = Depends(get_db)) -> dict:
+    return auth_flows.start_password_reset(db, payload.phone)
+
+
+@app.post("/auth/password-reset/confirm", status_code=status.HTTP_204_NO_CONTENT)
+def password_reset_confirm(payload: PasswordResetConfirm, db: Session = Depends(get_db)) -> Response:
+    auth_flows.confirm_password_reset(
+        db,
+        str(payload.request_id),
+        payload.code,
+        payload.new_password,
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @app.post(
@@ -783,6 +988,17 @@ def create_role_assignment(
             )
         membership_id = membership.id
         organization_id = membership.organization_id
+    elif payload.role_code == "performer":
+        if (
+            payload.operator_employment_period_id is not None
+            or payload.operator_position_assignment_id is not None
+            or payload.membership_id is not None
+        ):
+            raise api_error(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                "invalid_role_context",
+                "performer must not reference employment or membership context",
+            )
     else:
         if payload.membership_id is not None:
             raise api_error(
@@ -845,7 +1061,7 @@ def create_role_assignment(
     )
     if payload.role_code == EXTERNAL_ROLE:
         duplicate_query = duplicate_query.filter(AccessRoleAssignment.membership_id == membership_id)
-    else:
+    elif payload.role_code != "performer":
         duplicate_query = duplicate_query.filter(
             AccessRoleAssignment.operator_employment_period_id == operator_period_id,
             AccessRoleAssignment.operator_position_assignment_id == operator_assignment_id,

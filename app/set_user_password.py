@@ -2,8 +2,8 @@ import argparse
 import logging
 
 from app.database import SessionLocal
-from app.main import password_context
 from app.models import User
+from app.security import password_context
 
 
 logger = logging.getLogger(__name__)

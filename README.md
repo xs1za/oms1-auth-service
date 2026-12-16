@@ -5,6 +5,10 @@
 ## Функции
 
 - Авторизация пользователя по логину и паролю.
+- Регистрация исполнителя по OTP, подтверждение телефона и роль `performer`.
+- Refresh-токены с ротацией, logout и `GET /auth/me`.
+- Восстановление пароля по OTP с отзывом активных сессий.
+- Лимит OTP SMS: 3 отправки на номер и общий суточный предел.
 - Выпуск JWT access token для пользователя с подписью RS256.
 - Выпуск JWT access token для микросервисов `OMS2`, `OMS3`, `OMS4`, `OMS5` с подписью RS256.
 - Публикация public JWKS для локальной проверки токенов.
@@ -28,7 +32,28 @@
 
 ## API
 
-Source OpenAPI fragment: `api/openapi.yaml`. Он содержит public operation `POST /v1/auth/token` и ops Identity operations с `x-oms-plane: ops`; внутренние `/auth/service-token` и `/auth/verify` в fragment не входят.
+Source OpenAPI fragment: `api/openapi.yaml`. Он содержит public operations `/v1/auth/*` и ops Identity operations с `x-oms-plane: ops`; внутренние `/auth/service-token` и `/auth/verify` в fragment не входят.
+
+### Регистрация и OTP SMS
+
+Публичные маршруты (gateway rewrite `/v1/auth` -> `/auth`):
+
+```text
+POST /auth/registration/phone-verifications
+POST /auth/registration/phone-verifications/{challenge_id}/confirm
+POST /auth/registration
+POST /auth/refresh
+POST /auth/logout
+GET  /auth/me
+POST /auth/password-reset/requests
+POST /auth/password-reset/confirm
+```
+
+OTP отправляется только через `SmsSender`. `SMS_PROVIDER=mock` разрешён вне production и всегда возвращает код `000000`; в production сервис не стартует с mock-провайдером, без `OTP_SMS_GLOBAL_DAILY_LIMIT`, ключей OTP и без `SMS_PROVIDER_API_KEY` для `http`. Телефон принимается в форматах `+7`, `8` и 10 цифр, нормализуется к `+7XXXXXXXXXX`; номера других стран отклоняются `422 invalid_phone`, чтобы не расходовать SMS-бюджет. Регистрация принимает `locale` (`ru-RU`, по умолчанию тоже `ru-RU`) и использует его для шаблонов SMS; неподдерживаемая локаль — `422 validation_error`. Код регистрации живёт 5 минут, код восстановления пароля — 15 минут, повторная отправка по номеру — не раньше 60 секунд, максимум 3 попытки ввода. При таймауте SMS-провайдера challenge переводится в `expired`, а строка доставки остаётся `pending` и продолжает занимать лимит 24 часа.
+
+Лимит отправок общий для регистрации и восстановления пароля: не более 3 SMS на нормализованный номер за скользящие 24 часа и не более `OTP_SMS_GLOBAL_DAILY_LIMIT` отправок в целом. Слот резервируется в короткой транзакции под PostgreSQL advisory lock до вызова провайдера. Четвёртый запрос получает `429 sms_limit_exceeded` с `Retry-After`. При таймауте провайдера строка остаётся `pending` и продолжает занимать лимит 24 часа; при явном отказе провайдера строка переходит в `failed` и слот освобождается.
+
+`POST /auth/registration` требует header `Idempotency-Key` (UUID), создаёт персону в OMS2 через `POST /api/v1/people/registration` с service JWT (`aud=OMS2`, scope `employees:register`, TTL 5 минут) и только затем пользователя OMS1, согласия, роль `performer` и refresh-токен. После создания персоны тикет фиксируется в состоянии `person_created` вместе с `person_id` и performer-сводкой; повтор из этого состояния завершает регистрацию без повторного вызова OMS2, поэтому недоступность OMS2 не блокирует ретрай. Пароли хранятся `bcrypt_sha256` (полный ввод до 128 символов, без обрезки на 72 байтах), старые `bcrypt`-хеши продолжают проверяться.
 
 ### Health check
 
@@ -67,11 +92,17 @@ Content-Type: application/json
 {
   "access_token": "jwt-token",
   "token_type": "bearer",
-  "expires_at": "2026-01-20T10:00:00Z"
+  "expires_at": "2026-01-20T10:00:00Z",
+  "refresh_token": "opaque-refresh-token",
+  "refresh_expires_at": "2026-02-19T10:00:00Z"
 }
 ```
 
-User token подписан RS256, содержит `kid` в header и claims `iss=urn:it-spectr:oms1`, `aud=oms-api`, `typ=user`, `sub`, `uid`, `roles`, `scopes`, `auth_version`, `iat`, `exp`, `jti`. Дополнительно могут присутствовать `person_id` и `organization_id`.
+Refresh-токен хранится в БД только как SHA-256 hash. `POST /auth/refresh` ротирует пару; повторное использование отозванного токена возвращает `401 refresh_token_reused` и отзывает всю цепочку. `POST /auth/logout` увеличивает `auth_version`, поэтому ранее выданные access-токены перестают приниматься. `POST /auth/token` выпускает refresh-токен для любого пользовательского входа, включая администраторов и операторов; service-токены `/auth/service-token` refresh-токен не получают.
+
+Просроченные данные удаляются командой `python -m app.retention` (Kubernetes CronJob `oms1-retention` запускает её ежедневно): истёкшие refresh-токены, `otp_sms_deliveries` старше 48 часов, а также истёкшие более 7 дней `registration_tickets` и `registration_challenges`.
+
+User token подписан RS256, содержит `kid` в header и claims `iss=urn:it-spectr:oms1`, `aud=oms-api`, `typ=user`, `sub`, `uid`, `roles`, `scopes`, `consents`, `auth_version`, `iat`, `exp`, `jti`. Дополнительно могут присутствовать `person_id` и `organization_id`.
 
 ### Получить публичные ключи
 
@@ -138,6 +169,7 @@ Consumer-ов у этих топиков сейчас нет.
 | Переменная | Значение по умолчанию | Назначение |
 | --- | --- | --- |
 | `SERVICE_NAME` | `OMS1` | Имя сервиса |
+| `APP_ENV` | `dev` | Окружение; `production` включает обязательные проверки настроек на старте |
 | `JWT_ISSUER` | `urn:it-spectr:oms1` | Issuer access tokens |
 | `JWT_USER_AUDIENCE` | `oms-api` | Audience user access token |
 | `JWT_PRIVATE_KEY` | _нет_ | PEM private RSA key в Secret, не хранить в Git |
@@ -145,8 +177,26 @@ Consumer-ов у этих топиков сейчас нет.
 | `JWT_KEY_ID` | thumbprint ключа | `kid` в JWT header; при ротации задаётся явно |
 | `JWT_PREVIOUS_PUBLIC_KEYS` | _нет_ | JSON array предыдущих public keys `[{"kid": "...", "public_key_pem": "..."}]` |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | `60` | Общий TTL user и service access token |
+| `REFRESH_TOKEN_TTL_DAYS` | `30` | TTL refresh-токена |
 | `KAFKA_BOOTSTRAP_SERVERS` | `kafka.oms.svc.cluster.local:9092` | Kafka bootstrap servers |
 | `DATABASE_URL` | `postgresql+psycopg://oms1@oms1-postgres.oms.svc.cluster.local:5432/oms1` | PostgreSQL connection URL. В k8s задается через Secret-backed env |
+| `OMS2_BASE_URL` | `http://oms2.oms.svc.cluster.local` | Internal OMS2 base URL for person registration |
+| `OMS2_REQUEST_TIMEOUT_SECONDS` | `10` | Timeout of the OMS2 registration call |
+| `OMS2_SERVICE_TOKEN_TTL_SECONDS` | `300` | TTL внутреннего service JWT для вызова OMS2 |
+| `SMS_PROVIDER` | `mock` | `mock` (только вне production) или `http` |
+| `SMS_PROVIDER_API_URL` | _нет_ | HTTP endpoint SMS-провайдера |
+| `SMS_PROVIDER_API_KEY` | _нет_ | Bearer key SMS-провайдера, только Secret; обязателен для `http` в production |
+| `SMS_SENDER_NAME` | `OMS` | Имя отправителя SMS |
+| `SMS_PROVIDER_TIMEOUT_SECONDS` | `5` | Timeout вызова SMS-провайдера |
+| `OTP_SMS_HMAC_KEY` | _нет_ | HMAC key для `phone_hash`, обязателен в production |
+| `OTP_CODE_HMAC_KEY` | _нет_ | HMAC key для hash OTP и registration ticket, обязателен в production |
+| `OTP_PHONE_ENCRYPTION_KEY` | _нет_ | AES-GCM key для зашифрованного номера, обязателен в production |
+| `OTP_SMS_GLOBAL_DAILY_LIMIT` | `1000` в dev/test | Общий лимит OTP SMS за 24 часа; в production обязателен |
+| `OTP_CHALLENGE_TTL_SECONDS` | `300` | TTL кода регистрации |
+| `OTP_RESET_TTL_SECONDS` | `900` | TTL кода восстановления пароля |
+| `OTP_RESEND_COOLDOWN_SECONDS` | `60` | Минимальный интервал повторной отправки по номеру |
+| `OTP_MAX_ATTEMPTS` | `3` | Максимум неверных попыток ввода кода |
+| `REGISTRATION_TICKET_TTL_SECONDS` | `900` | TTL registration_ticket |
 | `ADMIN_INITIAL_PASSWORD` | _нет_ | Начальный пароль `admin` для seed, не хранить в Git |
 | `OMS2_SERVICE_SECRET` | _нет_ | Service secret `OMS2` для seed, не хранить в Git |
 | `OMS3_SERVICE_SECRET` | _нет_ | Service secret `OMS3` для seed, не хранить в Git |
@@ -162,7 +212,7 @@ openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out oms1-jwt.pem
 openssl rsa -in oms1-jwt.pem -pubout -out oms1-jwt.pub.pem
 ```
 
-Kubernetes Secret `oms1-secret` должен содержать `JWT_PRIVATE_KEY` с PEM private key. `JWT_PREVIOUS_PUBLIC_KEYS` заполняется при ротации, чтобы JWKS отдавал новый и предыдущий public keys одновременно:
+Kubernetes Secret `oms1-secret` должен содержать `JWT_PRIVATE_KEY` с PEM private key, `OTP_SMS_HMAC_KEY`, `OTP_CODE_HMAC_KEY` и `OTP_PHONE_ENCRYPTION_KEY`. Те же ключи задаются локально в `.env.k8s.oms1`. `JWT_PREVIOUS_PUBLIC_KEYS` заполняется при ротации, чтобы JWKS отдавал новый и предыдущий public keys одновременно:
 
 ```json
 [
